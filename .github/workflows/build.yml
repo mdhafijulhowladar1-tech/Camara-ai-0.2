@@ -1,0 +1,128 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: unzip -o "$(ls CameraAI_step*.zip | sort -V | tail -1)"
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Make YOLO model
+        run: |
+          pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install ultralytics==8.3.100 onnx==1.17.0
+          yolo export model=yolo11n.pt format=onnx imgsz=320 opset=17 simplify=False
+          mkdir -p app/src/main/assets
+          cp yolo11n.onnx app/src/main/assets/
+          curl -fL -o app/src/main/assets/gesture_recognizer.task https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
+          curl -fL -o app/src/main/assets/pose_landmarker_lite.task https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+          curl -fL -O https://github.com/ultralytics/assets/releases/download/v8.3.0/yoloe-11s-seg-pf.pt
+          echo "292bdf157a9ec7315f34b567cb93467c5043cd1889a1cc18abbfdeb88d7a948d  yoloe-11s-seg-pf.pt" | sha256sum -c
+          python train_colab.py many
+          cp out/many.onnx out/many.txt app/src/main/assets/
+      - name: Get face, age, plant, insect models
+        run: |
+          cd app/src/main/assets
+          curl -fL -o sface.onnx https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+          echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  sface.onnx" | sha256sum -c
+          curl -fL -o age.onnx https://media.githubusercontent.com/media/onnx/models/main/validated/vision/body_analysis/age_gender/models/age_googlenet.onnx
+          curl -fL -o plants.tflite "https://tfhub.dev/google/lite-model/aiy/vision/classifier/plants_V1/3?lite-format=tflite"
+          curl -fL -o insects.tflite "https://tfhub.dev/google/lite-model/aiy/vision/classifier/insects_V1/3?lite-format=tflite"
+          curl -fL -o emotion.onnx https://media.githubusercontent.com/media/onnx/models/main/validated/vision/body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx
+          curl -fL -o rice.tflite https://huggingface.co/Shaq2/chashibhai-rice-disease-cls/resolve/main/model.tflite
+          curl -fL -o rice.json https://huggingface.co/Shaq2/chashibhai-rice-disease-cls/resolve/main/labels.json
+          # ভুল করে ছোট ফাইল বা ওয়েব পেজ নামলে বিল্ড থামবে
+          for f in rice.tflite age.onnx emotion.onnx plants.tflite insects.tflite; do test $(stat -c %s $f) -gt 1000000; done
+          curl -fL -o fruit.onnx https://huggingface.co/Techyyashh/krishimitra-model/resolve/main/krishimitra.onnx
+          test $(stat -c %s fruit.onnx) -gt 5000000
+          B=https://github.com/mlgraham/species-classifiers/releases/download/v0.1.0
+          for n in birds mammals arachnids herps fungi; do
+            curl -fL -o ${n}_int8.tflite $B/${n}_int8.tflite
+            curl -fL -o ${n}_labels.txt $B/${n}_labels.txt
+          done
+          echo "55ffec098ee8507f51e5d683fab9d070e1bf43d28c9ed118694feba8e24ce17d  birds_int8.tflite" | sha256sum -c
+          echo "1e6f7e4476af536444ac8c228a2495e80bc334fa565d926bac516214ff54d82a  mammals_int8.tflite" | sha256sum -c
+          echo "57320e533014e2477ced7ba15e337bd31998381bad3d69e984a51b18db0153b2  arachnids_int8.tflite" | sha256sum -c
+          echo "6118d1508fa67d23f6d552b22cd24744c0ff63726d04b89119dafad3c33f1626  herps_int8.tflite" | sha256sum -c
+          echo "273797691fabff2d1d7707fade66cc6d785541f9cb09060d3c6d6fe5bd42a47f  fungi_int8.tflite" | sha256sum -c
+          # খাবারের মডেল না নামলেও বিল্ড চলবে
+          curl -fL -o food.tflite "https://tfhub.dev/google/lite-model/aiy/vision/classifier/food_V1/1?lite-format=tflite" && test $(stat -c %s food.tflite) -gt 1000000 || rm -f food.tflite
+          curl -fL -o hair.tflite https://storage.googleapis.com/mediapipe-models/image_segmenter/hair_segmenter/float32/latest/hair_segmenter.tflite
+          curl -fL -o depth.onnx https://github.com/isl-org/MiDaS/releases/download/v2_1/model-small.onnx
+          echo "2d8c6cb8f415229daf1eb041024208e2608c9f98e17c81cc7c6ecb449c56fd58  depth.onnx" | sha256sum -c
+          curl -fL -o touch.tflite https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite
+          curl -fL -o erase.onnx https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx
+          test $(stat -c %s erase.onnx) -eq 28079181
+          P=https://huggingface.co/viliusl/minipaint-models/resolve/main
+          curl -fL -o upscale.onnx $P/realesr-general-x4v3.onnx
+          test $(stat -c %s upscale.onnx) -eq 2452487
+          curl -fL -o cutout.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+          test $(stat -c %s cutout.onnx) -eq 4574861
+          curl -fL -o unwarp.onnx https://raw.githubusercontent.com/jeiel85/clear-pdf-local/e17a71f5f9627c08b479ea3c7b76ee17cdae14df/app/src/main/assets/models/UVDoc_infer.onnx
+          test $(stat -c %s unwarp.onnx) -eq 31684150
+          curl -fL -o spoof.onnx https://raw.githubusercontent.com/suriAI/face-antispoof-onnx/2f8dd93dd0fd9d120f08e83d9020719f67ffdb68/models/best/98.20/best_model.onnx
+          test $(stat -c %s spoof.onnx) -eq 1912594
+          curl -fL -o mesh.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+      - name: Get photo score and painting models
+        run: |
+          cd app/src/main/assets
+          curl -fL -o nima.tflite https://huggingface.co/litert-community/NIMA-LiteRT/resolve/main/nima_aesthetic_fp16.tflite
+          curl -fL -o style.onnx https://media.githubusercontent.com/media/onnx/models/main/validated/vision/style_transfer/fast_neural_style/model/mosaic-9.onnx
+          curl -fL -o zerodce.tflite "https://tfhub.dev/sayannath/lite-model/zero-dce/1?lite-format=tflite" && test $(stat -c %s zerodce.tflite) -gt 50000 || rm -f zerodce.tflite
+          G=https://storage.googleapis.com/mediapipe-models
+          curl -fL -o yamnet.tflite $G/audio_classifier/yamnet/float32/1/yamnet.tflite
+          curl -fL -o language.tflite $G/language_detector/language_detector/float32/1/language_detector.tflite
+          test $(stat -c %s yamnet.tflite) -gt 1000000 && test $(stat -c %s language.tflite) -gt 100000
+          H=https://huggingface.co/litert-community
+          curl -fL -o hsemotion.tflite $H/HSEmotion-B0-LiteRT/resolve/main/hsemotion_b0_fp16.tflite
+          curl -fL -o plantnet.tflite $H/PlantNet-300K-ResNet18-LiteRT/resolve/main/plantnet.tflite
+          curl -fL -o plantnet.json $H/PlantNet-300K-ResNet18-LiteRT/resolve/main/plantnet300K_species_id_2_name.json
+          test $(stat -c %s hsemotion.tflite) -gt 5000000 && test $(stat -c %s plantnet.tflite) -gt 40000000 && test $(stat -c %s plantnet.json) -gt 10000
+          for f in nima.tflite style.onnx; do test $(stat -c %s $f) -gt 1000000; done
+      - name: Get lab models
+        run: |
+          cd app/src/main/assets
+          H=https://huggingface.co/litert-community
+          curl -fL -o places.tflite $H/Places365-ResNet18-LiteRT/resolve/main/places_fp16.tflite
+          curl -fL -o places.txt https://raw.githubusercontent.com/CSAILVision/places365/master/categories_places365.txt
+          curl -fL -o deblur.tflite $H/NAFNet-GoPro-width32-LiteRT/resolve/main/nafnet_fp16.tflite
+          curl -fL -o movinet.tflite $H/MoViNet-A0-Stream-LiteRT/resolve/main/movinet_a0_stream.tflite
+          curl -fL -o kinetics.txt https://raw.githubusercontent.com/tensorflow/models/f8af2291cced43fc9f1d9b41ddbf772ae7b0d7d2/official/projects/movinet/files/kinetics_600_labels.txt
+          curl -fL -o tddfa.tflite $H/3DDFA-V2-LiteRT/resolve/main/tddfa_mb1_fp16.tflite
+          for f in u_base w_shp_base w_exp_base param_mean param_std; do
+            curl -fL -o tddfa_$f.bin $H/3DDFA-V2-LiteRT/resolve/main/tddfa_$f.bin
+          done
+          test $(stat -c %s places.tflite) -gt 20000000
+          test $(stat -c %s deblur.tflite) -gt 30000000
+          test $(stat -c %s movinet.tflite) -gt 10000000
+          test $(stat -c %s tddfa.tflite) -gt 5000000
+          test $(stat -c %s tddfa_u_base.bin) -eq 816
+          test $(stat -c %s tddfa_param_mean.bin) -eq 248
+          test $(wc -l < kinetics.txt) -ge 599
+      - name: Get Bangla names
+        run: python make_names.py
+      - name: Translate all labels to Bangla
+        continue-on-error: true
+        run: |
+          pip install transformers==4.46.3 sentencepiece
+          python make_bn_labels.py
+      - name: Make Anime model
+        run: python make_anime.py
+      - name: Train fish model
+        run: |
+          if [ -d fish_data ]; then python train.py fish; fi
+      - name: Get reading data
+        run: |
+          curl -fL -o app/src/main/assets/ben.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/ben.traineddata
+          curl -fL -o app/src/main/assets/eng.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CameraAI-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
