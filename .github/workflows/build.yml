@@ -103,11 +103,11 @@ jobs:
           test $(wc -l < kinetics.txt) -ge 599
       - name: Get Bangla names
         run: python make_names.py
-      - name: Translate all labels to Bangla
-        continue-on-error: true
+      - name: Use saved Bangla names
         run: |
-          pip install transformers==4.46.3 sentencepiece
-          python make_bn_labels.py
+          if [ -f bn_saved.json ]; then
+            python -c "import json; p='app/src/main/assets/bn_names.json'; a=json.load(open('bn_saved.json',encoding='utf-8')); a.update(json.load(open(p,encoding='utf-8'))); json.dump(a,open(p,'w',encoding='utf-8'),ensure_ascii=False)"
+          fi
       - name: Make Anime model
         run: python make_anime.py
       - name: Train fish model
